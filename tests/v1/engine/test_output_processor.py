@@ -1792,7 +1792,7 @@ async def test_streaming_input_collector_preserves_chunk_boundary():
 
 
 def _make_streaming_input_request(
-    request_id: str, prompt_token_ids: list[int]
+    request_id: str, prompt_token_ids: list[int], stream_interval: int | None = None
 ) -> EngineCoreRequest:
     """One chunk of a streaming-input (resumable) request."""
     return EngineCoreRequest(
@@ -1800,7 +1800,9 @@ def _make_streaming_input_request(
         prompt_token_ids=prompt_token_ids,
         mm_features=None,
         sampling_params=SamplingParams(
-            detokenize=False, output_kind=RequestOutputKind.DELTA
+            detokenize=False,
+            output_kind=RequestOutputKind.DELTA,
+            stream_interval=stream_interval,
         ),
         pooling_params=None,
         arrival_time=0,
@@ -1849,6 +1851,45 @@ def test_streaming_input_stop_is_chunk_boundary():
     req_state = processor.request_states["stream-req"]
     assert req_state.prompt_token_ids is not None
     assert req_state.prompt_token_ids[-2:] == [7, 8]
+
+
+@pytest.mark.parametrize(
+    "stream_intervals,engine_interval,expected",
+    [
+        # A large interval on the first input must not hold back the next one.
+        ((16, 1), 1, [[4], [5], [6], [7], [8], [9]]),
+        # A larger interval on the next input must not resend earlier tokens.
+        ((1, 4), 1, [[4, 5, 6, 7], [8, 9]]),
+        # An unset interval on the next input falls back to the engine's.
+        ((16, None), 3, [[4, 5, 6], [7, 8, 9]]),
+    ],
+)
+def test_streaming_input_uses_each_inputs_stream_interval(
+    stream_intervals: tuple[int, int | None],
+    engine_interval: int,
+    expected: list[list[int]],
+):
+    """Each streaming input applies its own stream_interval from its first
+    token onward."""
+    processor = OutputProcessor(
+        None, collect_stats=False, stream_interval=engine_interval
+    )
+    for interval in stream_intervals:
+        processor.add_request(
+            _make_streaming_input_request("stream-req", [1, 2, 3], interval), None
+        )
+
+    # The first input generates tokens 1-3, the second input tokens 4-9.
+    sent = []
+    for token in range(1, 10):
+        finish_reason = FinishReason.LENGTH if token in (3, 9) else None
+        for output in processor.process_outputs(
+            [EngineCoreOutput("stream-req", [token], finish_reason=finish_reason)]
+        ).request_outputs:
+            assert isinstance(output.outputs, list)
+            if token > 3:
+                sent.append(output.outputs[0].token_ids)
+    assert sent == expected
 
 
 @pytest.mark.parametrize("finish_reason", [FinishReason.ABORT, FinishReason.ERROR])

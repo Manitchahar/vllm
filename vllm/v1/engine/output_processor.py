@@ -179,6 +179,7 @@ class StreamingUpdate:
     prompt: str | None
     prompt_token_ids: list[int] | None
     arrival_time: float
+    stream_interval: int
     final: bool = False
 
 
@@ -276,6 +277,11 @@ class RequestState:
         if self.stats is not None:
             self.stats.arrival_time = update.arrival_time
         self.is_prefilling = True
+        self.stream_interval = update.stream_interval
+        if self.output_kind == RequestOutputKind.DELTA:
+            # Count the new interval from this input's first token.
+            assert self.detokenizer is not None
+            self.sent_tokens_offset = self.detokenizer.num_output_tokens()
 
     def observe_prefill(self, output: EngineCoreOutput) -> None:
         stats = output.prefill_stats
@@ -749,10 +755,14 @@ class OutputProcessor:
                 req_state.streaming_input = False
             return
 
+        assert request.sampling_params is not None
         update = StreamingUpdate(
             prompt=prompt,
             prompt_token_ids=request.prompt_token_ids,
             arrival_time=request.arrival_time,
+            stream_interval=max(
+                request.sampling_params.stream_interval or 1, self.stream_interval
+            ),
         )
 
         # Apply request updates now if the last input already completed.

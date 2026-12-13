@@ -58,13 +58,16 @@ async def engine():
         await asyncio.sleep(0.1)
 
 
-def get_sampling_params(max_tokens: int = 20) -> SamplingParams:
+def get_sampling_params(
+    max_tokens: int = 20, stream_interval: int | None = None
+) -> SamplingParams:
     """Create sampling params for streaming input tests."""
     return SamplingParams(
         max_tokens=max_tokens,
         ignore_eos=True,
         output_kind=RequestOutputKind.DELTA,
         temperature=0.0,  # Deterministic for reproducibility
+        stream_interval=stream_interval,
     )
 
 
@@ -519,6 +522,32 @@ async def test_streaming_input_per_chunk_sampling_params(engine: AsyncLLM):
     assert len(full_text) > 0, "Should have generated text"
 
     print(f"Per-chunk params test generated: {full_text}")
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_streaming_input_per_chunk_stream_interval(engine: AsyncLLM):
+    """A large stream_interval on the first input must not batch the next
+    input's reply, which sets stream_interval=1."""
+    first_params = get_sampling_params(max_tokens=4, stream_interval=16)
+
+    async def input_generator() -> AsyncGenerator[StreamingInput, None]:
+        yield StreamingInput(prompt="Count to five:", sampling_params=first_params)
+        yield StreamingInput(
+            prompt=" Now count backwards:",
+            sampling_params=get_sampling_params(max_tokens=8, stream_interval=1),
+        )
+
+    outputs, _ = await collect_outputs(
+        engine.generate(input_generator(), first_params, "test_chunk_interval")
+    )
+
+    num_tokens, second_reply_outputs = 0, 0
+    for output in outputs:
+        if output.outputs and output.outputs[0].token_ids:
+            second_reply_outputs += num_tokens >= 4
+            num_tokens += len(output.outputs[0].token_ids)
+    assert num_tokens == 12
+    assert second_reply_outputs > 1
 
 
 @pytest.mark.asyncio(loop_scope="module")
