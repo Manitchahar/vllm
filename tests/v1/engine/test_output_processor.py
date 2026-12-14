@@ -1853,6 +1853,7 @@ def test_streaming_input_stop_is_chunk_boundary():
     assert req_state.prompt_token_ids[-2:] == [7, 8]
 
 
+@pytest.mark.parametrize("queued", [True, False], ids=["queued", "after_finish"])
 @pytest.mark.parametrize(
     "stream_intervals,engine_interval,expected",
     [
@@ -1862,9 +1863,12 @@ def test_streaming_input_stop_is_chunk_boundary():
         ((1, 4), 1, [[4, 5, 6, 7], [8, 9]]),
         # An unset interval on the next input falls back to the engine's.
         ((16, None), 3, [[4, 5, 6], [7, 8, 9]]),
+        # A smaller explicit interval still respects the engine minimum.
+        ((16, 1), 4, [[4, 5, 6, 7], [8, 9]]),
     ],
 )
 def test_streaming_input_uses_each_inputs_stream_interval(
+    queued: bool,
     stream_intervals: tuple[int, int | None],
     engine_interval: int,
     expected: list[list[int]],
@@ -1874,14 +1878,17 @@ def test_streaming_input_uses_each_inputs_stream_interval(
     processor = OutputProcessor(
         None, collect_stats=False, stream_interval=engine_interval
     )
-    for interval in stream_intervals:
-        processor.add_request(
-            _make_streaming_input_request("stream-req", [1, 2, 3], interval), None
-        )
+    first, second = stream_intervals
+    processor.add_request(_make_streaming_input_request("stream-req", [1], first), None)
+    next_input = _make_streaming_input_request("stream-req", [2], second)
+    if queued:
+        processor.add_request(next_input, None)
 
     # The first input generates tokens 1-3, the second input tokens 4-9.
     sent = []
     for token in range(1, 10):
+        if token == 4 and not queued:
+            processor.add_request(next_input, None)
         finish_reason = FinishReason.LENGTH if token in (3, 9) else None
         for output in processor.process_outputs(
             [EngineCoreOutput("stream-req", [token], finish_reason=finish_reason)]
