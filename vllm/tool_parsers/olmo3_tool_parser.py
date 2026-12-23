@@ -25,6 +25,7 @@ from vllm.tool_parsers.abstract_tool_parser import (
 from vllm.tool_parsers.utils import (
     UnexpectedAstError,
     compute_tool_delta,
+    find_tool_name,
     handle_single_tool,
     make_valid_python,
 )
@@ -88,7 +89,7 @@ def _rewrite_hyphenated_names(text: str) -> tuple[str, dict[str, str]]:
             last_sig = char
             saw_newline = False
             continue
-        if char.isalpha() or char == "_":
+        if char.isalnum() or char == "_":
             end = index
             while end < length and (text[end].isalnum() or text[end] in {"_", "-"}):
                 end += 1
@@ -232,13 +233,24 @@ class Olmo3PythonicToolParser(ToolParser):
             if isinstance(parsed, ast.List) and all(
                 isinstance(e, ast.Call) for e in parsed.elts
             ):
+                tool_calls = [
+                    _restore_tool_call(handle_single_tool(e), name_map)
+                    for e in parsed.elts
+                ]
+                # Untagged text with hyphens may be a plain Python expression.
+                if (
+                    not match
+                    and name_map
+                    and not all(
+                        find_tool_name(request.tools, tool_call.function.name)
+                        for tool_call in tool_calls
+                    )
+                ):
+                    return ExtractedToolCallInformation(
+                        tools_called=False, tool_calls=[], content=original_model_output
+                    )
                 return ExtractedToolCallInformation(
-                    tools_called=True,
-                    tool_calls=[
-                        _restore_tool_call(handle_single_tool(e), name_map)
-                        for e in parsed.elts
-                    ],
-                    content=None,
+                    tools_called=True, tool_calls=tool_calls, content=None
                 )
             else:
                 raise UnexpectedAstError("Tool output must be a list of function calls")

@@ -10,6 +10,7 @@ from tests.tool_parsers.utils import (
     run_tool_extraction_streaming,
 )
 from vllm.entrypoints.generate.base.protocol import FunctionCall
+from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.tokenizers import TokenizerLike
 from vllm.tool_parsers import ToolParser, ToolParserManager
 
@@ -319,6 +320,15 @@ HYPHENATED_TEST_CASES = [
         ],
         id="hyphenated_parallel_comma_calls",
     ),
+    pytest.param(
+        "<function_calls>3d-render(scene='cube', 2nd-pass=True)</function_calls>",
+        [
+            FunctionCall(
+                name="3d-render", arguments='{"scene": "cube", "2nd-pass": true}'
+            )
+        ],
+        id="hyphenated_leading_digit",
+    ),
 ]
 
 
@@ -387,3 +397,40 @@ def test_hyphenated_arithmetic_value_not_corrupted(default_tokenizer: TokenizerL
 
     assert content == model_output
     assert tool_calls == []
+
+
+@pytest.mark.parametrize(
+    "model_output, expected_tool_calls",
+    [
+        pytest.param(
+            "get-weather(city='Paris')",
+            [FunctionCall(name="get-weather", arguments='{"city": "Paris"}')],
+            id="registered",
+        ),
+        pytest.param("total-discount()", [], id="unregistered"),
+        pytest.param(
+            "total_discount(max-rate=5)", [], id="unregistered_hyphenated_param"
+        ),
+        pytest.param(
+            "get-weather(city='Paris')\ntotal_discount()", [], id="partly_registered"
+        ),
+    ],
+)
+def test_untagged_hyphenated_names_require_registered_tools(
+    model_output: str,
+    expected_tool_calls: list[FunctionCall],
+    default_tokenizer: TokenizerLike,
+):
+    tool_parser: ToolParser = ToolParserManager.get_tool_parser("olmo3")(
+        default_tokenizer
+    )
+    request = ChatCompletionRequest(
+        messages=[],
+        model="test-model",
+        tools=[{"type": "function", "function": {"name": "get-weather"}}],
+    )
+
+    content, tool_calls = run_tool_extraction(tool_parser, model_output, request)
+
+    assert content == (None if expected_tool_calls else model_output)
+    assert [tc.function for tc in tool_calls] == expected_tool_calls
