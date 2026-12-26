@@ -298,3 +298,39 @@ def test_long_string_argument_streams_before_close():
     ]
     assert len(arg_chunks) > len(body) // 64
     assert json.loads("".join(arg_chunks)) == {"text": body}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("name_end", ['"', '" '])
+def test_self_closing_invoke_preserves_the_next_call(streaming, name_end):
+    text = (
+        f'<｜DSML｜ calls>\n<｜DSML｜ invoke name="submit{name_end}/>\n'
+        '<｜DSML｜ invoke name="get_weather">\n'
+        '<｜DSML｜ parameter name="location" string="true">SF</｜DSML｜ parameter>\n'
+        "</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+    )
+    tokenizer, tokens = tokenizer_for(text, False)
+    parser = parser_for(tokenizer, {"thinking": False})
+    if streaming:
+        output = collect_output(
+            replay_streaming(
+                parser,
+                tokens,
+                chunk_size=1,
+                finished_on_last=True,
+                tools=DUMMY_TOOLS,
+            )
+        )
+        reasoning, content = output.reasoning, output.content
+        calls = [(c["name"], json.loads(c["arguments"])) for c in output.tool_calls]
+    else:
+        reasoning, content, raw_calls = parser.parse(
+            text,
+            _test_request(tools=DUMMY_TOOLS),
+            enable_auto_tools=True,
+            model_output_token_ids=[tid for tid, _ in tokens],
+        )
+        calls = [(c.name, json.loads(c.arguments)) for c in raw_calls]
+    assert not reasoning
+    assert not content
+    assert calls == [("submit", {}), ("get_weather", {"location": "SF"})]

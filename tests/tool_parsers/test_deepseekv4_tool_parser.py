@@ -149,10 +149,11 @@ def test_extract_tool_calls():
     }
 
 
+@pytest.mark.parametrize("name_end", ['"', '" '])
 @pytest.mark.parametrize("streaming", [False, True])
-def test_self_closing_invoke_preserves_the_next_call(streaming):
+def test_self_closing_invoke_preserves_the_next_call(streaming, name_end):
     chunks = [
-        f'{TC_START}\n{INV_START}submit"',
+        f"{TC_START}\n{INV_START}submit{name_end}",
         "/",
         ">\n",
         f'{INV_START}get_weather">\n',
